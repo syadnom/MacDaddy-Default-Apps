@@ -29,7 +29,9 @@ done
 lipo -create "$@" -output "$app/Contents/MacOS/$bin"
 
 sed "s/@VERSION@/$version/" assets/Info.plist > "$app/Contents/Info.plist"
-cp assets/AppIcon.icns "$app/Contents/Resources/"
+mkdir -p target/AppIcon.iconset
+cargo run --quiet --locked --example make-icon -- target/AppIcon.iconset
+iconutil -c icns target/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 
 if [ -n "${CODESIGN_IDENTITY:-}" ]; then
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$app"

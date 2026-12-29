@@ -1,5 +1,5 @@
 //! Draws the app icon: `cargo run --example make-icon -- <folder.iconset>`.
-//! `scripts/make-icon.sh` turns the result into `assets/AppIcon.icns`.
+//! `scripts/build-app.sh` turns the result into the app's icon.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {

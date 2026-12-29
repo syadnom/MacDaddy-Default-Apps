@@ -51,6 +51,9 @@ pub fn load() -> Vec<FileType> {
 /// Describes a single extension. `None` for things that aren't documents.
 pub fn row(ext: &str, usage: Option<&Usage>) -> Option<FileType> {
     let preferred = preferred_type(ext)?;
+    if conforms(&preferred, "com.apple.application") {
+        return None;
+    }
     if ["com.apple.bundle", "public.folder"]
         .iter()
         .any(|t| conforms(&preferred, t))
@@ -77,8 +80,19 @@ pub fn row(ext: &str, usage: Option<&Usage>) -> Option<FileType> {
     })
 }
 
+/// The type macOS gives files with this extension.
 fn preferred_type(ext: &str) -> Option<Retained<UTType>> {
-    UTType::typeWithFilenameExtension(&NSString::from_str(ext))
+    let ext = NSString::from_str(ext);
+    let plain = UTType::typeWithFilenameExtension(&ext)?;
+    if plain.isDeclared() {
+        return Some(plain);
+    }
+    // That lookup only considers plain files. Documents that are folders inside,
+    // such as Xcode projects, are declared as packages instead.
+    let package = UTType::typeWithIdentifier(ns_string!("com.apple.package"))?;
+    UTType::typeWithFilenameExtension_conformingToType(&ext, &package)
+        .filter(|t| t.isDeclared())
+        .or(Some(plain))
 }
 
 fn is_declared(ext: &str) -> bool {

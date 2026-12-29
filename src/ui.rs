@@ -996,6 +996,7 @@ fn scroll_around(table: &NSTableView, mtm: MainThreadMarker) -> Retained<NSScrol
     let scroll = NSScrollView::new(mtm);
     scroll.setDocumentView(Some(table));
     scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
     scroll.setDrawsBackground(false);
     scroll
 }

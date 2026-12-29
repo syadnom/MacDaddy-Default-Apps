@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -13,17 +13,26 @@ permissions:
 jobs:
   macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - run: cargo test --locked --test macos choosing_an_app_sticks -- --ignored --exact
       - run: scripts/build-app.sh --universal
+      - run: scripts/ui-test.sh
       - uses: actions/upload-artifact@v4
         with:
           name: MacDaddy-Default-Apps
           path: dist/*.dmg
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-screenshot
+          path: target/ui-test.png
+          if-no-files-found: ignore
       - if: startsWith(github.ref, 'refs/tags/v')
         run: gh release create "$GITHUB_REF_NAME" dist/*.dmg --generate-notes
         env:

@@ -40,6 +40,15 @@ fn applications_and_folders_are_not_file_types() {
     assert_eq!(system::row("app", None), None);
 }
 
+/// Documents that are really folders, such as RTFD, must use their own type and
+/// not a made-up one for plain files.
+#[test]
+fn package_documents_use_their_declared_type() {
+    let row = system::row("rtfd", None).unwrap();
+    assert_eq!(row.types[0], "com.apple.rtfd");
+    assert!(row.app.is_some());
+}
+
 #[test]
 fn per_file_overrides_are_found_and_cleared() {
     let file = std::env::temp_dir().join(format!("macdaddy-test-{}.txt", std::process::id()));
@@ -81,4 +90,14 @@ fn choosing_an_app_sticks() {
             app.bundle_id
         );
     }
+}
+
+/// Second half of `scripts/ui-test.sh`.
+#[test]
+#[ignore = "only true after scripts/ui-test.sh"]
+fn txt_opens_in_xcode() {
+    assert_eq!(
+        system::current_app("txt").unwrap().bundle_id,
+        "com.apple.dt.Xcode"
+    );
 }

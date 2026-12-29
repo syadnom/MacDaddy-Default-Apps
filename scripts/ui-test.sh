@@ -8,8 +8,8 @@ cd "$(dirname "$0")/.."
 
 open "dist/MacDaddy Default Apps.app"
 sleep 15
-mkdir -p target/screens
-(sleep 14; screencapture -x target/screens/ui-during.png) &
+
+(sleep 13; scripts/show-dialogs.sh) &
 osascript <<'EOF'
 with timeout of 60 seconds
 	tell application "System Events" to tell process "MacDaddy Default Apps"
@@ -19,7 +19,7 @@ with timeout of 60 seconds
 		keystroke "txt"
 		delay 2
 		set picker to pop up button 1 of UI element 3 of row 1 of table 1 of scroll area 2 of splitter group 1 of window 1
-		set before to value of picker
+		set oldApp to value of picker
 		ignoring application responses
 			perform action "AXPress" of picker
 		end ignoring
@@ -27,10 +27,9 @@ with timeout of 60 seconds
 		click (first menu item of menu 1 of picker whose name starts with "Xcode")
 		delay 5
 		set picker to pop up button 1 of UI element 3 of row 1 of table 1 of scroll area 2 of splitter group 1 of window 1
-		log "Was " & before & ", now " & (value of picker) & ". Window: " & (name of window 1)
+		log "Was " & oldApp & ", now " & (value of picker) & ". Window: " & (name of window 1)
 		if (value of picker) does not start with "Xcode" then error "The menu shows " & (value of picker)
 	end tell
 end timeout
 EOF
-screencapture -x target/screens/ui.png || true
 cargo test --locked --test macos txt_opens_in_xcode -- --ignored --exact

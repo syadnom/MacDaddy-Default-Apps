@@ -101,3 +101,26 @@ fn txt_opens_in_xcode() {
         "com.apple.dt.Xcode"
     );
 }
+
+/// Compares against Apple's own Spotlight tool. Both see nothing if it's off.
+#[test]
+fn opened_files_are_all_counted() {
+    let query = r#"kMDItemLastUsedDate == "*" && kMDItemFSName == "*.pdf"c"#;
+    let output = std::process::Command::new("/usr/bin/mdfind")
+        .args(["-count", query])
+        .output()
+        .unwrap();
+    let expected: u32 = String::from_utf8(output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let rows = system::load();
+    let pdf = rows.iter().find(|r| r.exts[0] == "pdf").unwrap();
+    // Files may be opened between the two lookups.
+    assert!(
+        pdf.opened.abs_diff(expected) <= 2,
+        "{} != {expected}",
+        pdf.opened
+    );
+}

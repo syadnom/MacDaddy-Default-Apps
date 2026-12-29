@@ -20,9 +20,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - run: cargo test --locked --test macos choosing_an_app_sticks -- --ignored --exact
+      - name: Change a default app
+        run: |
+          mkdir -p target/screens
+          (sleep 8; screencapture -x target/screens/switch.png) &
+          cargo test --locked --test macos choosing_an_app_sticks -- --ignored --exact
       - run: scripts/build-app.sh --universal
+        if: success() || failure()
       - run: scripts/ui-test.sh
+        if: success() || failure()
       - uses: actions/upload-artifact@v4
         with:
           name: MacDaddy-Default-Apps
@@ -30,8 +36,8 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ui-test-screenshot
-          path: target/ui-test.png
+          name: screens
+          path: target/screens
           if-no-files-found: ignore
       - if: startsWith(github.ref, 'refs/tags/v')
         run: gh release create "$GITHUB_REF_NAME" dist/*.dmg --generate-notes

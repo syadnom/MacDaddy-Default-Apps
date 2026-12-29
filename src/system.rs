@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
+use objc2::{DowncastTarget, Message};
 use objc2_app_kit::NSWorkspace;
-use objc2_core_foundation::{CFArray, CFString};
-use objc2_core_services::{MDQuery, MDQueryOptionFlags};
+use objc2_core_foundation::CFString;
+use objc2_core_services::{MDItem, MDQuery, MDQueryOptionFlags};
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDate, NSDictionary, NSError, NSFileManager,
     NSPropertyListMutabilityOptions, NSPropertyListSerialization, NSString, NSURL, ns_string,
@@ -250,23 +251,14 @@ pub fn set_default(
     }
 }
 
-/// Runs a Spotlight query to completion and visits the values of `attributes`
-/// for each result. Visits nothing if Spotlight is off.
-fn spotlight(
-    query: &str,
-    attributes: &[&'static str],
-    mut visit: impl FnMut(&[Option<&AnyObject>]),
-) {
-    let names: Vec<_> = attributes
-        .iter()
-        .map(|a| CFString::from_static_str(a))
-        .collect();
-    let list = CFArray::from_retained_objects(&names);
-    // SAFETY: the arrays hold strings, and a synchronous query without updates
-    // doesn't change while its results are read. Values are borrowed from it.
+/// Runs a Spotlight query to completion and visits each file found. Visits
+/// nothing if Spotlight is off.
+fn spotlight(query: &str, mut visit: impl FnMut(&MDItem)) {
+    // SAFETY: a synchronous query without updates doesn't change while its
+    // results are read, and without a custom factory the results are MDItems.
     unsafe {
         let query = CFString::from_str(query);
-        let Some(query) = MDQuery::new(None, Some(&query), Some(list.as_opaque()), None) else {
+        let Some(query) = MDQuery::new(None, Some(&query), None, None) else {
             return;
         };
         if !query.execute(MDQueryOptionFlags::Synchronous.0 as _) {
@@ -274,32 +266,33 @@ fn spotlight(
         }
         for i in 0..query.result_count() {
             autoreleasepool(|_| {
-                let values: Vec<Option<&AnyObject>> = names
-                    .iter()
-                    .map(|n| {
-                        let value = query.attribute_value_of_result_at_index(Some(n), i);
-                        value.cast::<AnyObject>().as_ref()
-                    })
-                    .collect();
-                visit(&values);
+                if let Some(item) = query.result_at_index(i).cast::<MDItem>().as_ref() {
+                    visit(item);
+                }
             });
         }
     }
 }
 
+/// Reads one attribute. Asking the query for these in bulk is faster, but it
+/// leaves most of them empty.
+fn attribute<T: DowncastTarget>(item: &MDItem, name: &'static str) -> Option<Retained<T>> {
+    // SAFETY: attribute values are property list types, which are all objects.
+    let value = unsafe { item.attribute(Some(&CFString::from_static_str(name))) }?;
+    let value: &AnyObject = (*value).as_ref();
+    value.downcast_ref::<T>().map(Message::retain)
+}
+
 fn usage() -> HashMap<String, Usage> {
     let mut opened = Vec::new();
-    spotlight(
-        "kMDItemLastUsedDate == \"*\" && kMDItemContentType != \"public.folder\"",
-        &["kMDItemFSName", "kMDItemLastUsedDate"],
-        |values| {
-            let name = values[0].and_then(|v| v.downcast_ref::<NSString>());
-            let date = values[1].and_then(|v| v.downcast_ref::<NSDate>());
-            if let (Some(name), Some(date)) = (name, date) {
-                opened.push((name.to_string(), date.timeIntervalSince1970()));
-            }
-        },
-    );
+    let query = "kMDItemLastUsedDate == \"*\" && kMDItemContentType != \"public.folder\"";
+    spotlight(query, |item| {
+        let name = attribute::<NSString>(item, "kMDItemFSName");
+        let date = attribute::<NSDate>(item, "kMDItemLastUsedDate");
+        if let (Some(name), Some(date)) = (name, date) {
+            opened.push((name.to_string(), date.timeIntervalSince1970()));
+        }
+    });
     tally(opened)
 }
 
@@ -309,9 +302,8 @@ pub fn files_overriding(exts: &[String], app: &App) -> Vec<String> {
     let mut found = Vec::new();
     for ext in exts {
         // `normalize_ext` leaves nothing in `ext` that needs escaping here.
-        let query = format!("kMDItemFSName == \"*.{ext}\"c");
-        spotlight(&query, &["kMDItemPath"], |values| {
-            let Some(path) = values[0].and_then(|v| v.downcast_ref::<NSString>()) else {
+        spotlight(&format!("kMDItemFSName == \"*.{ext}\"c"), |item| {
+            let Some(path) = attribute::<NSString>(item, "kMDItemPath") else {
                 return;
             };
             let path = path.to_string();

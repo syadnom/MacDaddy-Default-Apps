@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 
 open "dist/MacDaddy Default Apps.app"
 sleep 15
+mkdir -p target/screens
+(sleep 14; screencapture -x target/screens/ui-during.png) &
 osascript <<'EOF'
 with timeout of 60 seconds
 	tell application "System Events" to tell process "MacDaddy Default Apps"
@@ -30,6 +32,5 @@ with timeout of 60 seconds
 	end tell
 end timeout
 EOF
-mkdir -p target
-screencapture -x target/ui-test.png || true
+screencapture -x target/screens/ui.png || true
 cargo test --locked --test macos txt_opens_in_xcode -- --ignored --exact

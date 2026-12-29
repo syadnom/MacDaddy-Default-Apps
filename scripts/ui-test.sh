@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 open "dist/MacDaddy Default Apps.app"
 sleep 12
 osascript <<'EOF'
-on confirm()
+on answerDialog()
 	tell application "System Events"
 		repeat with agent in {"CoreServicesUIAgent", "UserNotificationCenter", "Finder"}
 			if exists process agent then
@@ -32,7 +32,7 @@ on confirm()
 		end repeat
 	end tell
 	return false
-end confirm
+end answerDialog
 
 with timeout of 90 seconds
 	tell application "System Events" to tell process "MacDaddy Default Apps"
@@ -51,7 +51,7 @@ with timeout of 90 seconds
 		repeat 10 times
 			delay 2
 			if name of window 1 contains "now opens" then exit repeat
-			my confirm()
+			my answerDialog()
 		end repeat
 		log "Was " & oldApp & ". Window: " & (name of window 1)
 		if name of window 1 does not contain "now opens" then error "The change did not finish"

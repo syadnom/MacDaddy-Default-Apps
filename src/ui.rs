@@ -307,14 +307,9 @@ impl Controller {
 
     fn loaded(&self, new: Vec<FileType>, choice: u64) {
         self.ivars().loading.set(false);
+        // Don't swap the list under an open menu or bring back an older choice.
         if self.ivars().menu_open.get() || choice != self.ivars().choice.get() {
-            // Don't swap the list under an open menu or over a newer choice.
-            self.ivars().stale.set(true);
-            if !self.ivars().menu_open.get() {
-                self.ivars().stale.set(false);
-                self.reload();
-            }
-            return;
+            return self.reload();
         }
         // SAFETY: no sender is needed.
         unsafe { self.views().spinner.stopAnimation(None) };

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>MacDaddy Default Apps</string>
+	<key>CFBundleExecutable</key><string>macdaddy-defaultapps</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIdentifier</key><string>io.github.syadnom.macdaddy-defaultapps</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>MacDaddy Default Apps</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSDesktopFolderUsageDescription</key><string>Finds files here that are set to open in a different app than the default you chose.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>Finds files here that are set to open in a different app than the default you chose.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>Finds files here that are set to open in a different app than the default you chose.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>Finds files here that are set to open in a different app than the default you chose.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>Finds files here that are set to open in a different app than the default you chose.</string>
+</dict>
+</plist>

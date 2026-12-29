@@ -1,0 +1,27 @@
+[package]
+name = "macdaddy-defaultapps"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Choose which app opens each file type, across all of macOS"
+repository = "https://github.com/syadnom/MacDaddy-Default-Apps"
+publish = false
+
+[lib]
+name = "macdaddy_defaultapps"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3"
+libc = "0.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["objc2-uniform-type-identifiers"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-services = { version = "0.3.2", default-features = false, features = ["std", "Metadata", "MDItem", "MDQuery"] }
+objc2-foundation = "0.3.2"
+objc2-uniform-type-identifiers = "0.3.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

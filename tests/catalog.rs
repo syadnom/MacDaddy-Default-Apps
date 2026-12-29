@@ -159,32 +159,6 @@ fn extensions_sharing_a_type_become_one_row() {
 }
 
 #[test]
-fn choosing_an_app_does_not_leak_to_other_extensions() {
-    // .ts is video to macOS, but a code editor also claims it for TypeScript,
-    // together with .tsx. Picking VLC for .ts must leave .tsx alone.
-    let preferred = |ext: &str| match ext {
-        "ts" | "m2ts" => Some("public.mpeg-2-transport-stream".to_string()),
-        "tsx" => Some("vendor.typescript".to_string()),
-        _ => None,
-    };
-    let claimed = vec![
-        (
-            "public.mpeg-2-transport-stream".to_string(),
-            vec!["ts".to_string(), "m2ts".into()],
-        ),
-        (
-            "vendor.typescript".to_string(),
-            vec!["ts".into(), "tsx".into()],
-        ),
-        ("vendor.ts-video".to_string(), vec!["ts".into()]),
-    ];
-    assert_eq!(
-        types_to_set("public.mpeg-2-transport-stream", &claimed, preferred),
-        ["public.mpeg-2-transport-stream", "vendor.ts-video"]
-    );
-}
-
-#[test]
 fn catalog_is_well_formed() {
     let mut seen = std::collections::HashSet::new();
     for k in CATALOG {

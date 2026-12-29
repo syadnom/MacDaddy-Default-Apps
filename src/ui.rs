@@ -15,7 +15,7 @@ use objc2_foundation::*;
 use objc2_uniform_type_identifiers::UTType;
 
 use crate::catalog::{App, Category, FileType, Filter, Sort, normalize_ext, visible};
-use crate::system;
+use crate::system::{self, SetError};
 
 const APP_NAME: &str = "MacDaddy Default Apps";
 const SORT_ITEM: &str = "sort";
@@ -318,8 +318,12 @@ impl Controller {
         }
         // SAFETY: no sender is needed.
         unsafe { self.views().spinner.stopAnimation(None) };
-        *self.ivars().rows.borrow_mut() = new;
-        self.apply_filter();
+        let first = self.ivars().rows.replace(new).is_empty();
+        self.show_rows();
+        // Later reloads happen on their own, so leave any message in place.
+        if first {
+            self.show_count();
+        }
     }
 
     fn sort_by(&self, sort: Sort) {
@@ -332,6 +336,11 @@ impl Controller {
     }
 
     fn apply_filter(&self) {
+        self.show_rows();
+        self.show_count();
+    }
+
+    fn show_rows(&self) {
         let iv = self.ivars();
         let loaded = !iv.rows.borrow().is_empty();
         let mut shown = visible(&iv.rows.borrow(), &iv.filter.borrow());
@@ -355,7 +364,11 @@ impl Controller {
         views
             .window
             .setTitle(&ns(category.map_or("All File Types", Category::title)));
-        self.status(&match count {
+    }
+
+    fn show_count(&self) {
+        let loaded = !self.ivars().rows.borrow().is_empty();
+        self.status(&match self.ivars().shown.borrow().len() {
             _ if !loaded => "Loading…".to_string(),
             1 => "1 file type".to_string(),
             n => format!("{n} file types"),
@@ -411,40 +424,49 @@ impl Controller {
         };
         let choice = self.ivars().choice.get() + 1;
         self.ivars().choice.set(choice);
-        self.status(&format!("Setting {} for {}…", app.name, row.label()));
-        let types = row.types.clone();
-        system::set_default(&app.clone(), &types, move |error| {
+        self.status(&format!("Waiting for macOS to use {}…", app.name));
+        system::set_default(app.clone(), row.types.clone(), move |result| {
             // Ask macOS what it really did instead of trusting the call.
             let now = system::current_app(&row.exts[0]);
-            on_main(move |c| c.chose(row, app, now, error, choice));
+            on_main(move |c| c.chose(row, app, now, result, choice));
         });
     }
 
-    fn chose(&self, row: FileType, app: App, now: Option<App>, error: Option<String>, choice: u64) {
+    fn chose(
+        &self,
+        row: FileType,
+        app: App,
+        now: Option<App>,
+        result: Result<(), SetError>,
+        choice: u64,
+    ) {
         let worked = now.as_ref().is_some_and(|n| n.bundle_id == app.bundle_id);
         let label = row.label();
-        for r in self
-            .ivars()
-            .rows
-            .borrow_mut()
-            .iter_mut()
-            .filter(|r| r.types[0] == row.types[0])
-        {
-            r.app = now.clone();
-            r.typed &= !worked;
+        for r in self.ivars().rows.borrow_mut().iter_mut() {
+            if r.types[0] == row.types[0] {
+                r.app = now.clone();
+                r.typed &= !worked;
+            }
         }
         if self.ivars().menu_open.get() {
             self.ivars().stale.set(true);
         } else {
             self.views().list.reloadData();
         }
-        if !worked {
-            self.status(&format!("{label} was not changed"));
-            let detail = error.unwrap_or_else(|| "macOS kept the previous default app.".into());
-            return self.alert(
-                &format!("{} wasn’t set for {label} files.", app.name),
-                &detail,
-            );
+        match result {
+            Ok(()) if worked => {}
+            Err(SetError::Declined) => {
+                return self.status(&format!("{label} was not changed"));
+            }
+            other => {
+                self.status(&format!("{label} was not changed"));
+                let detail = match other {
+                    Err(SetError::Failed(message)) => message,
+                    _ => "macOS kept the previous default app.".into(),
+                };
+                let title = format!("{} wasn’t set for {label} files.", app.name);
+                return self.alert(&title, &detail);
+            }
         }
         self.status(&format!("{} now opens all {label} files", app.name));
         std::thread::spawn(move || {

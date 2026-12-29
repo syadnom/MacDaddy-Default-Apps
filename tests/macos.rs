@@ -1,9 +1,6 @@
 //! Checks against the real macOS services. Read-only unless marked ignored.
 #![cfg(target_os = "macos")]
 
-use std::sync::mpsc;
-use std::time::Duration;
-
 use macdaddy_defaultapps::system;
 
 #[test]
@@ -49,6 +46,15 @@ fn package_documents_use_their_declared_type() {
     assert!(row.app.is_some());
 }
 
+/// Each type can mean another question from macOS, so no more than needed.
+#[test]
+fn ordinary_extensions_have_a_single_type() {
+    assert_eq!(system::row("txt", None).unwrap().types.len(), 1);
+    for ext in ["rtfd", "mddtest"] {
+        assert_eq!(system::row(ext, None).unwrap().types.len(), 1, "{ext}");
+    }
+}
+
 #[test]
 fn per_file_overrides_are_found_and_cleared() {
     let file = std::env::temp_dir().join(format!("macdaddy-test-{}.txt", std::process::id()));
@@ -69,27 +75,6 @@ fn per_file_overrides_are_found_and_cleared() {
     assert_eq!(system::clear_overrides(std::slice::from_ref(&path)), 0);
     assert_eq!(system::override_of(&path), None);
     std::fs::remove_file(file).unwrap();
-}
-
-/// Changes a real default, for an extension nothing uses. macOS has no way to
-/// forget it again, so this only runs when asked: `cargo test -- --ignored`.
-#[test]
-#[ignore = "changes the default app for .mddtest"]
-fn choosing_an_app_sticks() {
-    for app in [
-        "/System/Applications/TextEdit.app",
-        "/System/Applications/Preview.app",
-    ] {
-        let app = system::app_at_path(app).unwrap();
-        let row = system::row("mddtest", None).unwrap();
-        let (sent, got) = mpsc::channel();
-        system::set_default(&app, &row.types, move |error| sent.send(error).unwrap());
-        assert_eq!(got.recv_timeout(Duration::from_secs(20)).unwrap(), None);
-        assert_eq!(
-            system::current_app("mddtest").unwrap().bundle_id,
-            app.bundle_id
-        );
-    }
 }
 
 /// Second half of `scripts/ui-test.sh`.

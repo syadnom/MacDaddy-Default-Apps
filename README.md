@@ -19,18 +19,17 @@ own controls and follows your accent color and light or dark mode.
 
 ## What "default" covers
 
-- **Every type behind an extension.** Several apps can each define their own
-  type for the same extension. The app is set for all of them, except where that
-  would also change a different extension.
+- **Every file with the extension.** Documents such as `.pages` can be a plain
+  file or a package, which macOS treats as two types. Both are set.
 - **Files pinned in Finder.** "Always Open With" on a single file overrides the
   default. After each change the app looks for such files and offers to clear
   the pin. macOS may ask for access to folders like Documents for this.
 - **Shared types.** Extensions macOS treats as the same type, such as `.jpg` and
   `.jpeg`, share one row because they can't have different defaults.
 
-macOS may ask you to confirm some changes, such as `.html`, which is tied to
-your default browser. After every change the app reads the setting back, and
-tells you if macOS didn't keep it.
+Recent versions of macOS ask you to confirm each change. That question comes from
+macOS and no app can skip it. After every change the app reads the setting back,
+and tells you if macOS didn't keep it.
 
 ## Building
 

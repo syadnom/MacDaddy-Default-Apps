@@ -167,29 +167,6 @@ pub fn merge_shared(mut rows: Vec<FileType>) -> Vec<FileType> {
     merged
 }
 
-/// Picks which of the types claiming an extension should get its default app.
-///
-/// macOS uses `preferred`, but which type that is can change when apps are
-/// installed or removed, so the others are set too. A type that is itself the
-/// preferred type of some different extension is left out: setting it would
-/// change files the user didn't choose.
-pub fn types_to_set(
-    preferred: &str,
-    claimed: &[(String, Vec<String>)],
-    preferred_of: impl Fn(&str) -> Option<String>,
-) -> Vec<String> {
-    let mut types = vec![preferred.to_string()];
-    for (id, exts) in claimed {
-        let ours = exts
-            .iter()
-            .all(|e| preferred_of(e).as_deref() == Some(preferred));
-        if ours && !types.contains(id) {
-            types.push(id.clone());
-        }
-    }
-    types
-}
-
 /// Indexes of the rows to show, in display order.
 pub fn visible(rows: &[FileType], filter: &Filter) -> Vec<usize> {
     let query = filter.query.trim().to_lowercase();

@@ -20,14 +20,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - name: Change a default app
-        run: |
-          (sleep 6; scripts/show-dialogs.sh) &
-          cargo test --locked --test macos choosing_an_app_sticks -- --ignored --exact
       - run: scripts/build-app.sh --universal
-        if: success() || failure()
       - run: scripts/ui-test.sh
-        if: success() || failure()
       - uses: actions/upload-artifact@v4
         with:
           name: MacDaddy-Default-Apps

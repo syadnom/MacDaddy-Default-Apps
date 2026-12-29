@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -16,16 +16,14 @@ use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDate, NSDictionary, NSError, NSFileManager,
     NSPropertyListMutabilityOptions, NSPropertyListSerialization, NSString, NSURL, ns_string,
 };
-use objc2_uniform_type_identifiers::{UTTagClassFilenameExtension, UTType};
+use objc2_uniform_type_identifiers::UTType;
 
-use crate::catalog::{
-    App, CATALOG, Category, FileType, Usage, catalog_rank, merge_shared, tally, types_to_set,
-};
+use crate::catalog::{App, CATALOG, Category, FileType, Usage, catalog_rank, merge_shared, tally};
 
 /// Set by Finder's "Always Open With" on a single file.
 const OPEN_WITH: &CStr = c"com.apple.LaunchServices.OpenWith";
 
-/// Builds the whole list. Takes around a second, so call it off the main thread.
+/// Builds the whole list. Takes a couple of seconds, so call it off the main thread.
 pub fn load() -> Vec<FileType> {
     let usage = usage();
     let mut exts: Vec<String> = CATALOG.iter().map(|k| k.0.to_string()).collect();
@@ -72,7 +70,10 @@ pub fn row(ext: &str, usage: Option<&Usage>) -> Option<FileType> {
         exts: vec![ext.to_string()],
         name,
         category,
-        types: types_for(ext, &preferred),
+        types: types_of(ext)
+            .iter()
+            .map(|t| t.identifier().to_string())
+            .collect(),
         app: default_app(&preferred),
         opened: usage.map_or(0, |u| u.opened),
         last_used: usage.map(|u| u.last_used),
@@ -81,19 +82,28 @@ pub fn row(ext: &str, usage: Option<&Usage>) -> Option<FileType> {
     })
 }
 
-/// The type macOS gives files with this extension.
-fn preferred_type(ext: &str) -> Option<Retained<UTType>> {
+/// The types macOS gives files with this extension: usually one, or two for
+/// documents such as .pages that can be a plain file or a folder in disguise.
+/// Types that apps merely claim for the extension don't affect any file.
+fn types_of(ext: &str) -> Vec<Retained<UTType>> {
     let ext = NSString::from_str(ext);
-    let plain = UTType::typeWithFilenameExtension(&ext)?;
-    if plain.isDeclared() {
-        return Some(plain);
-    }
-    // That lookup only considers plain files. Documents that are folders inside,
-    // such as Xcode projects, are declared as packages instead.
-    let package = UTType::typeWithIdentifier(ns_string!("com.apple.package"))?;
-    UTType::typeWithFilenameExtension_conformingToType(&ext, &package)
+    let plain = UTType::typeWithFilenameExtension(&ext);
+    let package = UTType::typeWithIdentifier(ns_string!("com.apple.package"))
+        .and_then(|p| UTType::typeWithFilenameExtension_conformingToType(&ext, &p));
+    let mut types: Vec<_> = [plain.clone(), package]
+        .into_iter()
+        .flatten()
         .filter(|t| t.isDeclared())
-        .or(Some(plain))
+        .collect();
+    if types.is_empty() {
+        // Nothing declares it. macOS makes up a stable type for the extension.
+        types.extend(plain);
+    }
+    types
+}
+
+fn preferred_type(ext: &str) -> Option<Retained<UTType>> {
+    types_of(ext).into_iter().next()
 }
 
 fn is_declared(ext: &str) -> bool {
@@ -130,23 +140,6 @@ fn categorize(t: &UTType) -> Category {
         .iter()
         .find(|(id, _)| conforms(t, id))
         .map_or(Category::Other, |(_, category)| *category)
-}
-
-fn types_for(ext: &str, preferred: &UTType) -> Vec<String> {
-    // SAFETY: the tag class is a constant exported by the framework.
-    let tag_class = unsafe { UTTagClassFilenameExtension };
-    let claimed: Vec<_> =
-        UTType::typesWithTag_tagClass_conformingToType(&NSString::from_str(ext), tag_class, None)
-            .iter()
-            .map(|t| {
-                let exts = t.tags().objectForKey(tag_class);
-                let exts = exts.map(|e| e.iter().map(|e| e.to_string().to_lowercase()).collect());
-                (t.identifier().to_string(), exts.unwrap_or_default())
-            })
-            .collect();
-    types_to_set(&preferred.identifier().to_string(), &claimed, |e| {
-        preferred_type(e).map(|t| t.identifier().to_string())
-    })
 }
 
 fn app_at(url: &NSURL) -> Option<App> {
@@ -199,56 +192,62 @@ pub fn candidates(types: &[String]) -> Vec<App> {
     apps
 }
 
-/// Makes `app` the system-wide default for every type listed. `done` gets the
-/// first error, if any, and may be called on any thread.
+pub enum SetError {
+    /// The person said no when macOS asked them to confirm.
+    Declined,
+    Failed(String),
+}
+
+/// Makes `app` the system-wide default for the types listed. Recent versions of
+/// macOS ask the person to confirm each type, so this goes one at a time and
+/// stops at the first refusal. `done` may be called on any thread.
 pub fn set_default(
-    app: &App,
-    types: &[String],
-    done: impl FnOnce(Option<String>) + Send + 'static,
+    app: App,
+    mut types: Vec<String>,
+    done: impl FnOnce(Result<(), SetError>) + Send + 'static,
 ) {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let next = loop {
+        if types.is_empty() {
+            return done(Ok(()));
+        }
+        let id = types.remove(0);
+        let Some(t) = UTType::typeWithIdentifier(&NSString::from_str(&id)) else {
+            continue;
+        };
+        // Setting what is already set would only bring up a needless question.
+        if default_app(&t).is_none_or(|now| now.bundle_id != app.bundle_id) {
+            break t;
+        }
+    };
     let url = NSURL::fileURLWithPath(&NSString::from_str(&app.path));
-    let types: Vec<_> = types
-        .iter()
-        .filter_map(|id| UTType::typeWithIdentifier(&NSString::from_str(id)))
-        .collect();
-    if types.is_empty() {
-        return done(Some("macOS doesn't recognize this file type.".into()));
-    }
-    struct Progress<F> {
-        left: usize,
-        error: Option<String>,
-        done: Option<F>,
-    }
-    let progress = Arc::new(Mutex::new(Progress {
-        left: types.len(),
-        error: None,
-        done: Some(done),
-    }));
-    for t in types {
-        let progress = progress.clone();
-        let finished = RcBlock::new(move |error: *mut NSError| {
-            // SAFETY: the system passes nil or a valid error.
-            let error = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
-            let mut p = progress.lock().unwrap();
-            p.left -= 1;
-            if p.error.is_none() {
-                p.error = error;
-            }
-            if p.left == 0
-                && let Some(done) = p.done.take()
-            {
-                let error = p.error.take();
-                drop(p);
-                done(error);
-            }
-        });
-        NSWorkspace::sharedWorkspace()
-            .setDefaultApplicationAtURL_toOpenContentType_completionHandler(
-                &url,
-                &t,
-                Some(&finished),
-            );
-    }
+    let rest = Mutex::new(Some((app, types, done)));
+    let finished = RcBlock::new(move |error: *mut NSError| {
+        let Some((app, types, done)) = rest.lock().unwrap().take() else {
+            return;
+        };
+        // SAFETY: the system passes nil or a valid error.
+        match unsafe { error.as_ref() } {
+            None => set_default(app, types, done),
+            Some(e) if is_refusal(e) => done(Err(SetError::Declined)),
+            Some(e) => done(Err(SetError::Failed(e.localizedDescription().to_string()))),
+        }
+    });
+    workspace.setDefaultApplicationAtURL_toOpenContentType_completionHandler(
+        &url,
+        &next,
+        Some(&finished),
+    );
+}
+
+fn is_refusal(error: &NSError) -> bool {
+    const USER_CANCELLED: [isize; 2] = [3072, -128];
+    USER_CANCELLED.contains(&error.code())
+        || error
+            .userInfo()
+            .objectForKey(ns_string!("NSUnderlyingError"))
+            .and_then(|e| e.downcast::<NSError>().ok())
+            .is_some_and(|e| is_refusal(&e))
 }
 
 /// Runs a Spotlight query to completion and visits each file found. Visits

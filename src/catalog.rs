@@ -204,6 +204,36 @@ pub fn visible(rows: &[FileType], filter: &Filter) -> Vec<usize> {
     order
 }
 
+/// What one line of the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// The heading above the types that were never opened.
+    Unopened,
+    /// Index of a file type.
+    Type(usize),
+}
+
+/// The list to show, with a heading where the types never opened begin. Search
+/// results have none, because there the best match comes first either way.
+pub fn lines(rows: &[FileType], filter: &Filter) -> Vec<Line> {
+    let order = visible(rows, filter);
+    let opened = order.iter().take_while(|&&i| rows[i].opened > 0).count();
+    let mut lines: Vec<Line> = order.into_iter().map(Line::Type).collect();
+    if filter.query.trim().is_empty() && opened < lines.len() {
+        lines.insert(opened, Line::Unopened);
+    }
+    lines
+}
+
+/// How many types the same search finds when it isn't limited to a category.
+pub fn matches_in_all(rows: &[FileType], filter: &Filter) -> usize {
+    let all = Filter {
+        category: None,
+        ..filter.clone()
+    };
+    visible(rows, &all).len()
+}
+
 use Category::*;
 
 /// Common extensions, most popular first. The order breaks ties between types

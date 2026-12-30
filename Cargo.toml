@@ -1,6 +1,6 @@
 [package]
 name = "macdaddy-defaultapps"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Choose which app opens each file type, across all of macOS"

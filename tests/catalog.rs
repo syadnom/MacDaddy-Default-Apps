@@ -159,6 +159,56 @@ fn extensions_sharing_a_type_become_one_row() {
 }
 
 #[test]
+fn a_heading_separates_types_never_opened() {
+    let rows = [
+        row("pdf", Category::Documents, 0, None),
+        row("log", Category::Documents, 5, Some(1.0)),
+        row("mkv", Category::Video, 0, None),
+    ];
+    let all = Filter::default();
+    assert_eq!(
+        lines(&rows, &all),
+        [Line::Type(1), Line::Unopened, Line::Type(0), Line::Type(2)]
+    );
+    let video = Filter {
+        category: Some(Category::Video),
+        ..Filter::default()
+    };
+    assert_eq!(lines(&rows, &video), [Line::Unopened, Line::Type(2)]);
+    assert_eq!(lines(&rows[1..2], &all), [Line::Type(0)]);
+    assert_eq!(lines(&[], &all), []);
+}
+
+#[test]
+fn search_results_have_no_heading() {
+    let rows = [
+        row("json", Category::Code, 50, Some(1.0)),
+        row("js", Category::Code, 0, None),
+    ];
+    let filter = Filter {
+        query: "js".into(),
+        ..Filter::default()
+    };
+    assert_eq!(lines(&rows, &filter), [Line::Type(1), Line::Type(0)]);
+}
+
+#[test]
+fn a_search_in_one_category_knows_of_matches_in_all() {
+    let rows = [
+        row("pdf", Category::Documents, 3, Some(1.0)),
+        row("png", Category::Images, 0, None),
+    ];
+    let search = |category, q: &str| Filter {
+        category,
+        query: q.into(),
+        ..Filter::default()
+    };
+    let images = Some(Category::Images);
+    assert_eq!(matches_in_all(&rows, &search(images, "pdf")), 1);
+    assert_eq!(matches_in_all(&rows, &search(images, "photo editor")), 0);
+}
+
+#[test]
 fn catalog_is_well_formed() {
     let mut seen = std::collections::HashSet::new();
     for k in CATALOG {

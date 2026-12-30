@@ -11,11 +11,17 @@ own controls and follows your accent color and light or dark mode.
 
 - **Popular** sorts by how many files of each type you have opened on this Mac.
   **Recent** sorts by when you last opened one. Both come from Spotlight and
-  stay on your Mac. Types you've never opened follow, in order of general popularity.
+  stay on your Mac. Types you've never opened follow under their own heading, in
+  order of general popularity.
 - Pick an app from the menu on any row. **Other…** lets you choose an app that
   doesn't say it supports the type.
 - Search by extension, type or app. If an extension isn't listed, type it in
-  full and it appears.
+  full and it appears. A search looks in the selected category, and offers to
+  look in all of them if it finds nothing there.
+- Right-click a row to open its app menu, copy the extension or show the app in
+  Finder.
+- From the keyboard: <kbd>⌘F</kbd> to search, <kbd>↓</kbd> to move into the list,
+  and <kbd>Space</kbd> or <kbd>Return</kbd> to open the app menu.
 
 ## What "default" covers
 

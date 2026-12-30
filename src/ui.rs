@@ -14,7 +14,9 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_uniform_type_identifiers::UTType;
 
-use crate::catalog::{App, Category, FileType, Filter, Sort, normalize_ext, visible};
+use crate::catalog::{
+    App, Category, FileType, Filter, Line, Sort, lines, matches_in_all, normalize_ext,
+};
 use crate::system::{self, Access, SetError};
 
 const APP_NAME: &str = "MacDaddy Default Apps";
@@ -59,13 +61,62 @@ impl AppMenu {
     }
 }
 
+define_class!(
+    /// The list of file types. Space or Return opens the selected row's app menu.
+    #[unsafe(super(NSTableView))]
+    #[thread_kind = MainThreadOnly]
+    struct TypeTable;
+
+    impl TypeTable {
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            const RETURN: u16 = 36;
+            const SPACE: u16 = 49;
+            const ENTER: u16 = 76;
+            let opens = matches!(event.keyCode(), RETURN | SPACE | ENTER);
+            if let Some(popup) = opens.then(|| self.selected_popup()).flatten() {
+                // SAFETY: no sender is needed.
+                unsafe { popup.performClick(None) };
+            } else {
+                // SAFETY: the same call AppKit made, passed on.
+                let _: () = unsafe { msg_send![super(self), keyDown: event] };
+            }
+        }
+    }
+);
+
+impl TypeTable {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn selected_popup(&self) -> Option<Retained<NSPopUpButton>> {
+        let row = self.selectedRow();
+        if row < 0 {
+            return None;
+        }
+        let column = self.columnWithIdentifier(ns_string!("app"));
+        let cell = self.viewAtColumn_row_makeIfNecessary(column, row, true)?;
+        cell.subviews().firstObject()?.downcast().ok()
+    }
+}
+
+/// Shown in place of the list when a search finds nothing.
+struct Empty {
+    stack: Retained<NSStackView>,
+    title: Retained<NSTextField>,
+    detail: Retained<NSTextField>,
+    search_all: Retained<NSButton>,
+}
+
 struct Views {
     window: Retained<NSWindow>,
     sidebar: Retained<NSTableView>,
     list: Retained<NSTableView>,
     search: Retained<NSSearchToolbarItem>,
     sort: Retained<NSToolbarItemGroup>,
-    empty: Retained<NSTextField>,
+    empty: Empty,
     spinner: Retained<NSProgressIndicator>,
 }
 
@@ -73,7 +124,9 @@ struct Views {
 struct Ivars {
     views: OnceCell<Views>,
     rows: RefCell<Vec<FileType>>,
-    shown: RefCell<Vec<usize>>,
+    shown: RefCell<Vec<Line>>,
+    /// Extension of the selected row, to find it again after a refresh.
+    selected: RefCell<Option<String>>,
     filter: RefCell<Filter>,
     icons: RefCell<HashMap<String, Retained<NSImage>>>,
     loading: Cell<bool>,
@@ -132,9 +185,22 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for Controller {
         #[unsafe(method(controlTextDidChange:))]
         fn search_changed(&self, _: &NSNotification) {
-            let query = self.views().search.searchField().stringValue().to_string();
-            self.ivars().filter.borrow_mut().query = query;
-            self.apply_filter();
+            self.search();
+        }
+
+        /// Down Arrow moves from the search field to the results.
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn search_command(&self, _: &NSControl, _: &NSTextView, command: Sel) -> bool {
+            let first = self.ivars().shown.borrow().iter().position(|l| matches!(l, Line::Type(_)));
+            match first {
+                Some(row) if command == sel!(moveDown:) => {
+                    let views = self.views();
+                    views.window.makeFirstResponder(Some(&views.list));
+                    select(&views.list, row);
+                    true
+                }
+                _ => false,
+            }
         }
     }
 
@@ -152,13 +218,26 @@ define_class!(
             self.cell(table, column, row as usize)
         }
 
+        #[unsafe(method(tableView:isGroupRow:))]
+        fn is_group_row(&self, table: &NSTableView, row: NSInteger) -> bool {
+            !self.is_sidebar(table) && self.is_heading(row)
+        }
+
+        #[unsafe(method(tableView:shouldSelectRow:))]
+        fn should_select(&self, table: &NSTableView, row: NSInteger) -> bool {
+            self.is_sidebar(table) || !self.is_heading(row)
+        }
+
         #[unsafe(method(tableViewSelectionDidChange:))]
         fn selection_changed(&self, note: &NSNotification) {
-            let sidebar = &self.views().sidebar;
-            let source = note.object().and_then(|o| o.downcast::<NSTableView>().ok());
-            let from_sidebar = source.is_some_and(|t| self.is_sidebar(&t));
-            let Ok(row) = usize::try_from(sidebar.selectedRow()) else { return };
-            if from_sidebar {
+            let Some(table) = note.object().and_then(|o| o.downcast::<NSTableView>().ok()) else {
+                return;
+            };
+            let row = usize::try_from(table.selectedRow()).ok();
+            if !self.is_sidebar(&table) {
+                let ext = row.and_then(|r| self.type_at(r)).map(|t| t.exts[0].clone());
+                self.ivars().selected.replace(ext);
+            } else if let Some(row) = row {
                 self.ivars().filter.borrow_mut().category =
                     row.checked_sub(1).map(|i| Category::ALL[i]);
                 self.apply_filter();
@@ -171,6 +250,8 @@ define_class!(
         fn menu_needs_update(&self, menu: &NSMenu) {
             if let Some(menu) = menu.downcast_ref::<AppMenu>() {
                 self.fill_menu(menu, true);
+            } else {
+                self.fill_context_menu(menu);
             }
         }
 
@@ -261,16 +342,54 @@ define_class!(
             self.views().search.beginSearchInteraction();
         }
 
+        #[unsafe(method(searchChanged:))]
+        fn search_action(&self, _: Option<&AnyObject>) {
+            self.search();
+        }
+
+        #[unsafe(method(searchAllTypes:))]
+        fn search_all_types(&self, _: Option<&AnyObject>) {
+            select(&self.views().sidebar, 0);
+        }
+
+        #[unsafe(method(openWithPicked:))]
+        fn open_with_picked(&self, item: &NSMenuItem) {
+            // SAFETY: the item is alive and so is the menu that holds it.
+            let menu = unsafe { item.menu() };
+            let ext = menu.and_then(|m| m.downcast_ref::<AppMenu>().map(|m| m.ivars().ext.clone()));
+            let Some(ext) = ext else { return };
+            match represented_string(item) {
+                Some(path) => self.choose(&ext, &path),
+                None => self.browse(ext),
+            }
+        }
+
+        #[unsafe(method(copyExtension:))]
+        fn copy_extension(&self, item: &NSMenuItem) {
+            if let Some(label) = represented_string(item) {
+                let board = NSPasteboard::generalPasteboard();
+                board.clearContents();
+                // SAFETY: a constant exported by AppKit.
+                board.setString_forType(&ns(&label), unsafe { NSPasteboardTypeString });
+            }
+        }
+
+        #[unsafe(method(showAppInFinder:))]
+        fn show_app_in_finder(&self, item: &NSMenuItem) {
+            if let Some(path) = represented_string(item) {
+                let url = NSURL::fileURLWithPath(&ns(&path));
+                NSWorkspace::sharedWorkspace()
+                    .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+            }
+        }
+
         #[unsafe(method(appPicked:))]
         fn app_picked(&self, popup: &NSPopUpButton) {
             let Some(menu) = popup.menu() else { return };
             let Some(ext) = menu.downcast_ref::<AppMenu>().map(|m| m.ivars().ext.clone()) else {
                 return;
             };
-            let path = popup
-                .selectedItem()
-                .and_then(|i| i.representedObject())
-                .and_then(|o| o.downcast_ref::<NSString>().map(|s| s.to_string()));
+            let path = popup.selectedItem().and_then(|i| represented_string(&i));
             match path {
                 Some(path) => self.choose(&ext, &path),
                 None => self.browse(ext),
@@ -298,6 +417,17 @@ impl Controller {
             .views
             .get()
             .is_some_and(|v| std::ptr::eq(&*v.sidebar, table))
+    }
+
+    fn is_heading(&self, row: NSInteger) -> bool {
+        self.ivars().shown.borrow().get(row as usize) == Some(&Line::Unopened)
+    }
+
+    fn type_at(&self, row: usize) -> Option<FileType> {
+        match *self.ivars().shown.borrow().get(row)? {
+            Line::Type(i) => self.ivars().rows.borrow().get(i).cloned(),
+            Line::Unopened => None,
+        }
     }
 
     // MARK: Data
@@ -350,6 +480,15 @@ impl Controller {
         self.views().list.scrollRowToVisible(0);
     }
 
+    fn search(&self) {
+        let query = self.views().search.searchField().stringValue().to_string();
+        // Typing reports each change twice, as an edit and as an action.
+        if self.ivars().filter.borrow().query != query {
+            self.ivars().filter.borrow_mut().query = query;
+            self.apply_filter();
+        }
+    }
+
     fn apply_filter(&self) {
         self.show_rows();
         self.show_count();
@@ -358,7 +497,7 @@ impl Controller {
     fn show_rows(&self) {
         let iv = self.ivars();
         let loaded = !iv.rows.borrow().is_empty();
-        let mut shown = visible(&iv.rows.borrow(), &iv.filter.borrow());
+        let mut shown = lines(&iv.rows.borrow(), &iv.filter.borrow());
         if shown.is_empty() && loaded {
             // Any extension can be typed into search, known or not.
             let typed = normalize_ext(&iv.filter.borrow().query)
@@ -367,23 +506,67 @@ impl Controller {
             if let Some(mut row) = typed {
                 row.typed = true;
                 iv.rows.borrow_mut().push(row);
-                shown = visible(&iv.rows.borrow(), &iv.filter.borrow());
+                shown = lines(&iv.rows.borrow(), &iv.filter.borrow());
             }
         }
-        let count = shown.len();
+        let found = !shown.is_empty();
         *iv.shown.borrow_mut() = shown;
         let views = self.views();
-        views.list.reloadData();
-        views.empty.setHidden(!loaded || count > 0);
+        self.refresh_list();
+        views.empty.stack.setHidden(!loaded || found);
+        if !found {
+            self.explain_empty();
+        }
         let category = iv.filter.borrow().category;
         views
             .window
             .setTitle(&ns(category.map_or("All File Types", Category::title)));
     }
 
+    /// Redraws the list and keeps the same file type selected.
+    fn refresh_list(&self) {
+        let selected = self.ivars().selected.borrow().clone();
+        let list = &self.views().list;
+        list.reloadData();
+        let Some(ext) = selected else { return };
+        let count = self.ivars().shown.borrow().len();
+        match (0..count).find(|&i| self.type_at(i).is_some_and(|t| t.exts[0] == ext)) {
+            Some(row) if list.selectedRow() == row as NSInteger => {}
+            Some(row) => select(list, row),
+            // SAFETY: no sender is needed.
+            None => unsafe { list.deselectAll(None) },
+        }
+        // Even if the row number stayed the same, it may be another type now.
+        if list.selectedRow() >= 0 {
+            self.ivars().selected.replace(Some(ext));
+        }
+    }
+
+    fn explain_empty(&self) {
+        let filter = self.ivars().filter.borrow();
+        let elsewhere = match filter.category {
+            Some(_) => matches_in_all(&self.ivars().rows.borrow(), &filter),
+            None => 0,
+        };
+        let place = filter.category.map_or("All File Types", Category::title);
+        let empty = &self.views().empty;
+        let query = filter.query.trim();
+        empty
+            .title
+            .setStringValue(&ns(&format!("No Results for “{query}” in {place}")));
+        empty.detail.setStringValue(&ns(&match elsewhere {
+            0 => "Try an extension, such as .psd, or the name of an app.".to_string(),
+            1 => "1 file type matches in another category.".to_string(),
+            n => format!("{n} file types match in other categories."),
+        }));
+        empty.search_all.setHidden(elsewhere == 0);
+    }
+
     fn show_count(&self) {
         let loaded = !self.ivars().rows.borrow().is_empty();
-        let count = match self.ivars().shown.borrow().len() {
+        let shown = self.ivars().shown.borrow();
+        let types = shown.iter().filter(|l| matches!(l, Line::Type(_)));
+        let count = match types.count() {
             _ if !loaded => return self.status("Loading…"),
             1 => "1 file type".to_string(),
             n => format!("{n} file types"),
@@ -396,6 +579,24 @@ impl Controller {
 
     fn status(&self, text: &str) {
         self.views().window.setSubtitle(&ns(text));
+    }
+
+    /// Shows how a change ended and has VoiceOver read it out.
+    fn announce(&self, text: &str) {
+        self.status(text);
+        let priority = NSNumber::new_isize(NSAccessibilityPriorityLevel::High.0);
+        // SAFETY: constants exported by AppKit, with the value types it expects.
+        unsafe {
+            let info = NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey],
+                &[ns(text).as_ref(), priority.as_ref()],
+            );
+            NSAccessibilityPostNotificationWithUserInfo(
+                &self.views().window,
+                NSAccessibilityAnnouncementRequestedNotification,
+                Some(&info),
+            );
+        }
     }
 
     fn row_named(&self, ext: &str) -> Option<FileType> {
@@ -472,7 +673,7 @@ impl Controller {
             let ext = ext.clone();
             on_main(move |c| match path {
                 Some(path) => c.choose(&ext, &path),
-                None => c.views().list.reloadData(),
+                None => c.refresh_list(),
             });
         });
         panel.beginSheetModalForWindow_completionHandler(&self.views().window, &handler);
@@ -483,7 +684,7 @@ impl Controller {
             return;
         };
         let Some(app) = system::app_at_path(path) else {
-            self.views().list.reloadData();
+            self.refresh_list();
             return self.alert(
                 "That app can’t be used.",
                 "It has no bundle identifier, which macOS needs.",
@@ -518,12 +719,12 @@ impl Controller {
         if self.ivars().menu_open.get() {
             self.ivars().stale.set(true);
         } else {
-            self.views().list.reloadData();
+            self.refresh_list();
         }
         match result {
             Ok(()) if worked => {}
             Err(SetError::Declined) => {
-                return self.status(&format!("{label} was not changed"));
+                return self.announce(&format!("{label} was not changed"));
             }
             other => {
                 self.status(&format!("{label} was not changed"));
@@ -540,7 +741,7 @@ impl Controller {
             Some(Access::Full) => "all ",
             _ => "",
         };
-        self.status(&format!("{} now opens {all}{label} files", app.name));
+        self.announce(&format!("{} now opens {all}{label} files", app.name));
         std::thread::spawn(move || {
             let files = system::files_overriding(&row.exts, &app);
             if !files.is_empty() {
@@ -584,7 +785,7 @@ impl Controller {
             std::thread::spawn(move || {
                 let failed = system::clear_overrides(&files);
                 on_main(move |c| match failed {
-                    0 => c.status(&format!("{} now opens those {label} files too", app.name)),
+                    0 => c.announce(&format!("{} now opens those {label} files too", app.name)),
                     n => c.alert(
                         &format!("{n} of {} files couldn’t be changed.", files.len()),
                         "They may be locked, on a read-only disk, or owned by another user.",
@@ -613,8 +814,13 @@ impl Controller {
         if self.is_sidebar(table) {
             return Some(self.sidebar_cell(row));
         }
+        let line = *self.ivars().shown.borrow().get(row)?;
+        let Line::Type(index) = line else {
+            // AppKit asks once without a column, for a view across the whole row.
+            return column.is_none().then(|| self.heading_cell());
+        };
         let rows = self.ivars().rows.borrow();
-        let item = rows.get(*self.ivars().shown.borrow().get(row)?)?;
+        let item = rows.get(index)?;
         Some(match column?.identifier().to_string().as_str() {
             "type" => self.type_cell(item),
             "used" => self.used_cell(item),
@@ -655,6 +861,31 @@ impl Controller {
                 .constraintLessThanOrEqualToAnchor(&cell.trailingAnchor()),
             text.centerYAnchor()
                 .constraintEqualToAnchor(&cell.centerYAnchor()),
+        ]);
+        cell.into_super()
+    }
+
+    fn heading_cell(&self) -> Retained<NSView> {
+        let mtm = self.mtm();
+        let cell = NSTableCellView::new(mtm);
+        // Without access some opened files are out of sight, so claim less.
+        let title = match self.ivars().access.get() {
+            Some(Access::Full) => "Not Opened on This Mac",
+            _ => "No Opened Files Found",
+        };
+        let text = NSTextField::labelWithString(&ns(title), mtm);
+        text.setFont(Some(&NSFont::boldSystemFontOfSize(
+            NSFont::smallSystemFontSize(),
+        )));
+        text.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        place(&cell, &text);
+        activate(&[
+            text.leadingAnchor()
+                .constraintEqualToAnchor_constant(&cell.leadingAnchor(), 4.0),
+            text.trailingAnchor()
+                .constraintLessThanOrEqualToAnchor(&cell.trailingAnchor()),
+            text.bottomAnchor()
+                .constraintEqualToAnchor_constant(&cell.bottomAnchor(), -8.0),
         ]);
         cell.into_super()
     }
@@ -729,25 +960,34 @@ impl Controller {
             1 => "1 file opened".to_string(),
             n => format!("{n} files opened"),
         };
-        let when = secondary_label(&format!("Used {when}"), mtm);
-        let files = secondary_label(&files, mtm);
-        files.setTextColor(Some(&NSColor::tertiaryLabelColor()));
-        place(&cell, &when);
-        place(&cell, &files);
+        let when = format!("Used {when}");
+        // What the list is sorted by comes first and stands out.
+        let (first, second) = match self.ivars().filter.borrow().sort {
+            Sort::Popular => (files, when),
+            Sort::Recent => (when, files),
+        };
+        let first = secondary_label(&first, mtm);
+        first.setTextColor(Some(&NSColor::labelColor()));
+        let second = secondary_label(&second, mtm);
+        place(&cell, &first);
+        place(&cell, &second);
         activate(&[
-            when.leadingAnchor()
-                .constraintEqualToAnchor(&cell.leadingAnchor()),
-            when.trailingAnchor()
-                .constraintLessThanOrEqualToAnchor(&cell.trailingAnchor()),
-            when.bottomAnchor()
-                .constraintEqualToAnchor(&cell.centerYAnchor()),
-            files
+            first
                 .leadingAnchor()
                 .constraintEqualToAnchor(&cell.leadingAnchor()),
-            files
+            first
                 .trailingAnchor()
                 .constraintLessThanOrEqualToAnchor(&cell.trailingAnchor()),
-            files
+            first
+                .bottomAnchor()
+                .constraintEqualToAnchor(&cell.centerYAnchor()),
+            second
+                .leadingAnchor()
+                .constraintEqualToAnchor(&cell.leadingAnchor()),
+            second
+                .trailingAnchor()
+                .constraintLessThanOrEqualToAnchor(&cell.trailingAnchor()),
+            second
                 .topAnchor()
                 .constraintEqualToAnchor_constant(&cell.centerYAnchor(), 2.0),
         ]);
@@ -830,6 +1070,52 @@ impl Controller {
         menu.addItem(&other);
     }
 
+    /// The menu for the row that was right-clicked.
+    fn fill_context_menu(&self, menu: &NSMenu) {
+        let mtm = self.mtm();
+        menu.removeAllItems();
+        let row = usize::try_from(self.views().list.clickedRow()).ok();
+        let Some(item) = row.and_then(|r| self.type_at(r)) else {
+            return;
+        };
+        let apps = AppMenu::new(mtm, &item.exts[0]);
+        apps.setAutoenablesItems(false);
+        self.fill_menu_for(&apps, &item, true);
+        for app in apps.itemArray() {
+            // SAFETY: the controller lives as long as the app, and the action
+            // takes the menu item as its sender.
+            unsafe {
+                app.setTarget(Some(self));
+                app.setAction(Some(sel!(openWithPicked:)));
+            }
+        }
+        let open_with = NSMenuItem::new(mtm);
+        open_with.setTitle(ns_string!("Open With"));
+        open_with.setSubmenu(Some(&apps));
+        menu.addItem(&open_with);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+        let add = |title: &str, action: Sel, value: Option<&str>| {
+            let entry = NSMenuItem::new(mtm);
+            entry.setTitle(&ns(title));
+            entry.setEnabled(value.is_some());
+            // SAFETY: the actions take the menu item and read its string back.
+            unsafe {
+                entry.setTarget(Some(self));
+                entry.setAction(Some(action));
+                entry.setRepresentedObject(value.map(ns).as_deref().map(AsRef::as_ref));
+            }
+            menu.addItem(&entry);
+        };
+        let copy = match item.exts.len() {
+            1 => "Copy Extension",
+            _ => "Copy Extensions",
+        };
+        add(copy, sel!(copyExtension:), Some(&item.label()));
+        let path = item.app.as_ref().map(|a| a.path.as_str());
+        add("Show App in Finder", sel!(showAppInFinder:), path);
+    }
+
     fn app_item(&self, app: &App) -> Retained<NSMenuItem> {
         let item = NSMenuItem::new(self.mtm());
         item.setTitle(&ns(&app.name));
@@ -844,6 +1130,12 @@ impl Controller {
             icon
         });
         item.setImage(Some(&icon));
+        // macOS 27 hides menu images unless asked. The bindings lack this property.
+        if item.respondsToSelector(sel!(setPreferredImageVisibility:)) {
+            const VISIBLE: NSInteger = 1;
+            // SAFETY: the property exists and takes an NSInteger enum.
+            let _: () = unsafe { msg_send![&item, setPreferredImageVisibility: VISIBLE] };
+        }
         item
     }
 
@@ -857,6 +1149,52 @@ impl Controller {
     }
 
     // MARK: Window
+
+    fn empty_view(&self) -> Empty {
+        let mtm = self.mtm();
+        let image = NSImageView::new(mtm);
+        let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+            40.0,
+            // SAFETY: a constant exported by AppKit.
+            unsafe { NSFontWeightRegular },
+        );
+        image.setImage(
+            symbol_image("magnifyingglass")
+                .and_then(|i| i.imageWithSymbolConfiguration(&size))
+                .as_deref(),
+        );
+        image.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        image.setAccessibilityElement(false);
+        let title = NSTextField::labelWithString(ns_string!(""), mtm);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(17.0)));
+        title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        title.setContentCompressionResistancePriority_forOrientation(
+            NSLayoutPriorityDefaultLow,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        let detail = NSTextField::labelWithString(ns_string!(""), mtm);
+        detail.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        // SAFETY: the controller is the app delegate and outlives the button.
+        let search_all = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                ns_string!("Search All File Types"),
+                Some(self),
+                Some(sel!(searchAllTypes:)),
+                mtm,
+            )
+        };
+        let views: [&NSView; 4] = [&image, &title, &detail, &search_all];
+        let stack = NSStackView::stackViewWithViews(&NSArray::from_slice(&views), mtm);
+        stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        stack.setCustomSpacing_afterView(14.0, &detail);
+        stack.setHidden(true);
+        Empty {
+            stack,
+            title,
+            detail,
+            search_all,
+        }
+    }
 
     fn build(&self) {
         let mtm = self.mtm();
@@ -876,13 +1214,16 @@ impl Controller {
         // SAFETY: `Views` owns the window, so AppKit must not release it on close.
         unsafe { window.setReleasedWhenClosed(false) };
 
-        let sidebar = table(mtm, &[("category", 180.0, 120.0)]);
+        let sidebar = NSTableView::new(mtm);
+        // Narrower than the sidebar, so it grows to fit and is never cut off.
+        set_up(&sidebar, &[("category", 100.0, 100.0)]);
         sidebar.setStyle(NSTableViewStyle::SourceList);
         sidebar.setRowSizeStyle(NSTableViewRowSizeStyle::Default);
         sidebar.setAllowsEmptySelection(false);
 
-        let list = table(
-            mtm,
+        let list = TypeTable::new(mtm).into_super();
+        set_up(
+            &list,
             &[
                 ("type", 300.0, 180.0),
                 ("used", 150.0, 110.0),
@@ -891,7 +1232,13 @@ impl Controller {
         );
         list.setStyle(NSTableViewStyle::Inset);
         list.setRowHeight(52.0);
-        list.setSelectionHighlightStyle(NSTableViewSelectionHighlightStyle::None);
+        list.setFloatsGroupRows(false);
+        list.setAccessibilityLabel(Some(ns_string!("File types")));
+        let context = NSMenu::new(mtm);
+        context.setAutoenablesItems(false);
+        context.setDelegate(Some(ProtocolObject::from_ref(self)));
+        // SAFETY: the menu's delegate is the controller, which outlives it.
+        unsafe { list.setMenu(Some(&context)) };
         list.setColumnAutoresizingStyle(
             NSTableViewColumnAutoresizingStyle::FirstColumnOnlyAutoresizingStyle,
         );
@@ -904,7 +1251,12 @@ impl Controller {
         let field = search.searchField();
         field.setPlaceholderString(Some(ns_string!("Extension, type or app")));
         // SAFETY: the controller is the app delegate and outlives the field.
-        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        unsafe {
+            field.setDelegate(Some(ProtocolObject::from_ref(self)));
+            // The clear button sends only this when the field isn't being edited.
+            field.setTarget(Some(self));
+            field.setAction(Some(sel!(searchChanged:)));
+        }
 
         // SAFETY: the action takes the group as its sender.
         let sort = unsafe {
@@ -924,10 +1276,7 @@ impl Controller {
         )));
         sort.setSelectedIndex(0);
 
-        let empty = NSTextField::labelWithString(ns_string!("No Matching File Types"), mtm);
-        empty.setFont(Some(&NSFont::systemFontOfSize(17.0)));
-        empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        empty.setHidden(true);
+        let empty = self.empty_view();
         let spinner = NSProgressIndicator::new(mtm);
         spinner.setStyle(NSProgressIndicatorStyle::Spinning);
         spinner.setDisplayedWhenStopped(false);
@@ -936,7 +1285,7 @@ impl Controller {
 
         let content = NSView::new(mtm);
         let scroll = scroll_around(&list, mtm);
-        for view in [&**scroll, &***empty, &**spinner] {
+        for view in [&**scroll, &**empty.stack, &**spinner] {
             place(&content, view);
         }
         let mut constraints = vec![
@@ -953,7 +1302,7 @@ impl Controller {
                 .trailingAnchor()
                 .constraintEqualToAnchor(&content.trailingAnchor()),
         ];
-        for view in [&***empty, &**spinner] {
+        for view in [&**empty.stack, &**spinner] {
             constraints.push(
                 view.centerXAnchor()
                     .constraintEqualToAnchor(&content.centerXAnchor()),
@@ -963,6 +1312,13 @@ impl Controller {
                     .constraintEqualToAnchor(&content.centerYAnchor()),
             );
         }
+        // Long searches are cut short instead of widening the window.
+        constraints.push(
+            empty
+                .stack
+                .widthAnchor()
+                .constraintLessThanOrEqualToAnchor_constant(&content.widthAnchor(), -40.0),
+        );
         activate(&constraints);
 
         let split = NSSplitViewController::new(mtm);
@@ -994,9 +1350,7 @@ impl Controller {
             }
         }
         views.sidebar.reloadData();
-        views
-            .sidebar
-            .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(0), false);
+        select(&views.sidebar, 0);
 
         let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("main"));
         toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
@@ -1074,16 +1428,24 @@ fn activate(constraints: &[Retained<NSLayoutConstraint>]) {
     NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(constraints));
 }
 
-fn table(mtm: MainThreadMarker, columns: &[(&str, f64, f64)]) -> Retained<NSTableView> {
-    let table = NSTableView::new(mtm);
+fn select(table: &NSTableView, row: usize) {
+    table.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false);
+    table.scrollRowToVisible(row as NSInteger);
+}
+
+fn represented_string(item: &NSMenuItem) -> Option<String> {
+    let object = item.representedObject()?;
+    object.downcast_ref::<NSString>().map(|s| s.to_string())
+}
+
+fn set_up(table: &NSTableView, columns: &[(&str, f64, f64)]) {
     for &(id, width, min) in columns {
-        let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns(id));
+        let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(table.mtm()), &ns(id));
         column.setMinWidth(min);
         column.setWidth(width);
         table.addTableColumn(&column);
     }
     table.setHeaderView(None);
-    table
 }
 
 fn scroll_around(table: &NSTableView, mtm: MainThreadMarker) -> Retained<NSScrollView> {

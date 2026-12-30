@@ -1,73 +1,109 @@
 # MacDaddy Default Apps
 
-Choose which app opens each file type, for all of macOS. Set `.mkv` to VLC once
-and every `.mkv` file opens in VLC.
+[![Build](https://github.com/syadnom/MacDaddy-Default-Apps/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/syadnom/MacDaddy-Default-Apps/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/syadnom/MacDaddy-Default-Apps)](https://github.com/syadnom/MacDaddy-Default-Apps/releases/latest)
 
-It is a small native utility: open it, change what you need, quit. Nothing runs
-in the background. It is written in Rust with AppKit, so it uses the system's
-own controls and follows your accent color and light or dark mode.
+Choose which app opens each file type on your Mac, all in one window.
 
-## Using it
+Set `.mkv` to VLC once and every `.mkv` file opens in VLC. There's no need to dig
+through Finder's Get Info panel one file type at a time.
 
-- **Popular** sorts by how many files of each type you have opened on this Mac.
-  **Recent** sorts by when you last opened one. Both come from Spotlight and
-  stay on your Mac. Types you've never opened follow under their own heading, in
-  order of general popularity.
-- Pick an app from the menu on any row. **Other…** lets you choose an app that
-  doesn't say it supports the type.
-- Search by extension, type or app. If an extension isn't listed, type it in
-  full and it appears. A search looks in the selected category, and offers to
-  look in all of them if it finds nothing there.
-- Right-click a row to open its app menu, copy the extension or show the app in
-  Finder.
-- From the keyboard: <kbd>⌘F</kbd> to search, <kbd>↓</kbd> to move into the list,
-  and <kbd>Space</kbd> or <kbd>Return</kbd> to open the app menu.
+![A list of file types, each with the number of files opened and a menu showing the app that opens it](docs/screenshot.png)
 
-## What "default" covers
+## Features
 
-- **Every file with the extension.** Documents such as `.pages` can be a plain
-  file or a package, which macOS treats as two types. Both are set.
-- **Files pinned in Finder.** "Always Open With" on a single file overrides the
-  default. After each change the app looks for such files and offers to clear
-  the pin.
-- **Shared types.** Extensions macOS treats as the same type, such as `.jpg` and
-  `.jpeg`, share one row because they can't have different defaults.
+- **The types you use come first.** Sort by how many files you've opened, or by
+  what you opened last.
+- **Search by extension, type or app.** An extension that isn't listed appears
+  when you type it in full.
+- **Finds the exceptions.** "Always Open With" in Finder makes a single file ignore
+  the default. After each change, the app finds these files and offers to fix them.
+- **Checks its work.** After every change it reads the setting back, and tells you if
+  macOS didn't keep it.
+- **Feels like part of the Mac.** It uses native controls, follows your accent color
+  and dark mode, and works from the keyboard.
+- **Private.** It has no account and no tracking, and it never connects to the internet.
 
-Recent versions of macOS ask you to confirm each change. That question comes from
-macOS and no app can skip it. After every change the app reads the setting back,
-and tells you if macOS didn't keep it.
+## Install
 
-## Folder access
+Requires macOS 13 or later, on Apple silicon or Intel.
 
-macOS hides files in Documents, Desktop and Downloads from apps without
-permission. On first launch the app offers to ask for it. Without access it still
-sets defaults, but leaves those files out of the Popular and Recent order and
-can't see whether they are pinned. The title bar says so, and
-**View > Allow Folder Access…** turns it on later. Files in other protected
-places, such as Mail attachments, are seen only with Full Disk Access.
+1. Download the `.dmg` from the [latest release](https://github.com/syadnom/MacDaddy-Default-Apps/releases/latest).
+2. Open it and drag **MacDaddy Default Apps** to **Applications**.
+3. Open the app. macOS blocks it the first time, because it isn't notarized by Apple.
+4. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 
-## Building
+You can also [build it yourself](#build-from-source). To update, download the new
+version and replace the old one. macOS may ask for folder access again.
 
-Needs macOS 13 or later, Rust 1.88 or later, and the Xcode command line tools.
+## Use
+
+Pick an app from the menu on any row. Choose **Other…** to use an app that doesn't
+say it supports that type. Right-click a row to copy its extension or show its app in
+Finder.
+
+| Key | Action |
+| --- | --- |
+| <kbd>⌘F</kbd> | Search |
+| <kbd>↓</kbd> | Move from search into the list |
+| <kbd>Space</kbd> or <kbd>Return</kbd> | Open the app menu for the selected row |
+| <kbd>⌘1</kbd> / <kbd>⌘2</kbd> | Sort by popularity / recent use |
+| <kbd>⌘R</kbd> | Refresh |
+
+## Questions
+
+**Why does macOS ask me to confirm each change?**
+Recent versions of macOS do this to stop apps from changing defaults without your
+knowledge. No app can skip it.
+
+**Why does it ask for access to my folders?**
+macOS hides files in Documents, Desktop and Downloads from apps without permission.
+With access, the app can count the files you've opened there and find ones pinned to
+another app. It reads names, dates and "Always Open With" settings, not contents.
+You can say no and still set defaults, then change your mind with
+**View > Allow Folder Access…**.
+
+**Why do some extensions share a row?**
+macOS treats some extensions, such as `.jpg` and `.jpeg`, as the same type, so they
+can't have different defaults.
+
+**Does it run in the background?**
+No. Closing the window quits the app, and your choices stay in place.
+
+## Build from source
+
+You need Rust 1.88 or later and the Xcode command line tools.
 
 ```sh
+git clone https://github.com/syadnom/MacDaddy-Default-Apps.git
+cd MacDaddy-Default-Apps
 scripts/build-app.sh
 ```
 
-This creates the app and a `.dmg` in `dist/`. Add `--universal` for a build that
-runs on both Apple silicon and Intel. Builds are signed ad hoc unless
-`CODESIGN_IDENTITY` is set, so on another Mac the first launch must be allowed in
-System Settings > Privacy & Security.
+The app and a `.dmg` appear in `dist/`. Add `--universal` for a build that runs on
+both Apple silicon and Intel.
 
-Pushing a `v*` tag builds a release on GitHub.
+## Contribute
 
-## Code
+Found a bug or have an idea? [Open an issue](https://github.com/syadnom/MacDaddy-Default-Apps/issues).
+For bugs, include your macOS version and the file extension.
+
+The app is written in Rust with AppKit:
 
 | Path | Purpose |
 | --- | --- |
-| `src/catalog.rs` | Known types, sorting, search and grouping. Plain Rust, tested on any system |
+| `src/catalog.rs` | Known file types, sorting, search and grouping |
 | `src/system.rs` | Launch Services, Spotlight and per-file settings |
-| `src/ui.rs` | The AppKit window |
+| `src/ui.rs` | The window |
 | `examples/make-icon.rs` | Draws the app icon |
 
-Run the tests with `cargo test`.
+Before you open a pull request, run the same checks as the build:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+`scripts/ui-test.sh` changes the default app for `.txt`, so it's meant for GitHub's
+build machines. Pushing a `v*` tag publishes a release.

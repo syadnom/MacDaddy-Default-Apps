@@ -15,7 +15,7 @@ use objc2_foundation::*;
 use objc2_uniform_type_identifiers::UTType;
 
 use crate::catalog::{App, Category, FileType, Filter, Sort, normalize_ext, visible};
-use crate::system::{self, SetError};
+use crate::system::{self, Access, SetError};
 
 const APP_NAME: &str = "MacDaddy Default Apps";
 const SORT_ITEM: &str = "sort";
@@ -77,6 +77,9 @@ struct Ivars {
     filter: RefCell<Filter>,
     icons: RefCell<HashMap<String, Retained<NSImage>>>,
     loading: Cell<bool>,
+    /// Folder access was granted during a load, which may have missed files.
+    reload_again: Cell<bool>,
+    access: Cell<Option<Access>>,
     menu_open: Cell<bool>,
     /// A refresh was due while a menu was open.
     stale: Cell<bool>,
@@ -229,6 +232,10 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
+            if item.action() == Some(sel!(allowFolderAccess:)) {
+                let limited = self.ivars().access.get().is_some_and(|a| a != Access::Full);
+                return limited.into();
+            }
             let sort = self.ivars().filter.borrow().sort;
             let on = match item.action() {
                 Some(a) if a == sel!(sortByPopularity:) => sort == Sort::Popular,
@@ -242,6 +249,11 @@ define_class!(
         #[unsafe(method(refresh:))]
         fn refresh(&self, _: Option<&AnyObject>) {
             self.reload();
+        }
+
+        #[unsafe(method(allowFolderAccess:))]
+        fn allow_folder_access(&self, _: Option<&AnyObject>) {
+            self.request_access();
         }
 
         #[unsafe(method(find:))]
@@ -300,13 +312,18 @@ impl Controller {
         }
         let choice = self.ivars().choice.get();
         std::thread::spawn(move || {
+            // First, because Spotlight's results depend on it.
+            let access = system::access();
             let rows = system::load();
-            on_main(move |c| c.loaded(rows, choice));
+            on_main(move |c| c.loaded(rows, access, choice));
         });
     }
 
-    fn loaded(&self, new: Vec<FileType>, choice: u64) {
+    fn loaded(&self, new: Vec<FileType>, access: Access, choice: u64) {
         self.ivars().loading.set(false);
+        if self.ivars().reload_again.take() {
+            return self.reload();
+        }
         // Don't swap the list under an open menu or bring back an older choice.
         if self.ivars().menu_open.get() || choice != self.ivars().choice.get() {
             return self.reload();
@@ -316,8 +333,11 @@ impl Controller {
         let first = self.ivars().rows.replace(new).is_empty();
         self.show_rows();
         // Later reloads happen on their own, so leave any message in place.
-        if first {
+        if self.ivars().access.replace(Some(access)) != Some(access) || first {
             self.show_count();
+        }
+        if first && access == Access::NotAsked {
+            self.offer_access();
         }
     }
 
@@ -363,10 +383,14 @@ impl Controller {
 
     fn show_count(&self) {
         let loaded = !self.ivars().rows.borrow().is_empty();
-        self.status(&match self.ivars().shown.borrow().len() {
-            _ if !loaded => "Loading…".to_string(),
+        let count = match self.ivars().shown.borrow().len() {
+            _ if !loaded => return self.status("Loading…"),
             1 => "1 file type".to_string(),
             n => format!("{n} file types"),
+        };
+        self.status(&match self.ivars().access.get() {
+            Some(Access::Full) => count,
+            _ => format!("{count}, some folders not counted"),
         });
     }
 
@@ -379,6 +403,54 @@ impl Controller {
         rows.iter()
             .find(|r| r.exts.iter().any(|e| e == ext))
             .cloned()
+    }
+
+    // MARK: Folder access
+
+    fn offer_access(&self) {
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(ns_string!(
+            "Include files in Documents, Desktop and Downloads?"
+        ));
+        alert.setInformativeText(ns_string!(
+            "Without access, the Popular and Recent order leaves those files out, and files \
+             pinned to a different app can be missed.\n\nmacOS will ask you about each folder. \
+             The app only looks at names, dates and “Always Open With” settings, and nothing \
+             leaves your Mac."
+        ));
+        alert.addButtonWithTitle(ns_string!("Continue"));
+        alert.addButtonWithTitle(ns_string!("Not Now"));
+        let handler = RcBlock::new(|response: NSModalResponse| {
+            on_main(move |c| {
+                if response == NSAlertFirstButtonReturn {
+                    c.request_access();
+                } else {
+                    system::remember_access(false);
+                    c.ivars().access.set(Some(Access::Postponed));
+                }
+            });
+        });
+        alert.beginSheetModalForWindow_completionHandler(&self.views().window, Some(&handler));
+    }
+
+    fn request_access(&self) {
+        if self.ivars().access.get() == Some(Access::Denied) {
+            // macOS asks only once. After that it's a switch in System Settings.
+            let settings = NSURL::URLWithString(ns_string!(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+            ));
+            if let Some(settings) = settings {
+                NSWorkspace::sharedWorkspace().openURL(&settings);
+            }
+            return;
+        }
+        system::remember_access(true);
+        self.status("Waiting for folder access…");
+        if self.ivars().loading.get() {
+            self.ivars().reload_again.set(true);
+        } else {
+            self.reload();
+        }
     }
 
     // MARK: Choosing an app
@@ -463,7 +535,12 @@ impl Controller {
                 return self.alert(&title, &detail);
             }
         }
-        self.status(&format!("{} now opens all {label} files", app.name));
+        // Pinned files may hide where the app can't look, so don't promise "all".
+        let all = match self.ivars().access.get() {
+            Some(Access::Full) => "all ",
+            _ => "",
+        };
+        self.status(&format!("{} now opens {all}{label} files", app.name));
         std::thread::spawn(move || {
             let files = system::files_overriding(&row.exts, &app);
             if !files.is_empty() {
@@ -507,7 +584,7 @@ impl Controller {
             std::thread::spawn(move || {
                 let failed = system::clear_overrides(&files);
                 on_main(move |c| match failed {
-                    0 => c.status(&format!("{} now opens all {label} files", app.name)),
+                    0 => c.status(&format!("{} now opens those {label} files too", app.name)),
                     n => c.alert(
                         &format!("{n} of {} files couldn’t be changed.", files.len()),
                         "They may be locked, on a read-only disk, or owned by another user.",
@@ -1091,6 +1168,7 @@ fn main_menu(controller: &Controller, mtm: MainThreadMarker) -> Retained<NSMenu>
             Some(("Sort by Recent Use", sel!(sortByRecentUse:), "2", true)),
             None,
             Some(("Refresh", sel!(refresh:), "r", true)),
+            Some(("Allow Folder Access…", sel!(allowFolderAccess:), "", true)),
             None,
             Some(("Toggle Sidebar", sel!(toggleSidebar:), "s", false)),
         ],

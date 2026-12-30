@@ -23,13 +23,22 @@ own controls and follows your accent color and light or dark mode.
   file or a package, which macOS treats as two types. Both are set.
 - **Files pinned in Finder.** "Always Open With" on a single file overrides the
   default. After each change the app looks for such files and offers to clear
-  the pin. macOS may ask for access to folders like Documents for this.
+  the pin.
 - **Shared types.** Extensions macOS treats as the same type, such as `.jpg` and
   `.jpeg`, share one row because they can't have different defaults.
 
 Recent versions of macOS ask you to confirm each change. That question comes from
 macOS and no app can skip it. After every change the app reads the setting back,
 and tells you if macOS didn't keep it.
+
+## Folder access
+
+macOS hides files in Documents, Desktop and Downloads from apps without
+permission. On first launch the app offers to ask for it. Without access it still
+sets defaults, but leaves those files out of the Popular and Recent order and
+can't see whether they are pinned. The title bar says so, and
+**View > Allow Folder Access…** turns it on later. Files in other protected
+places, such as Mail attachments, are seen only with Full Disk Access.
 
 ## Building
 

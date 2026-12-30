@@ -7,6 +7,8 @@ set -eu
 cd "$(dirname "$0")/.."
 [ -n "${CI:-}" ] || { echo "This changes the default app for .txt. Set CI=1 to run it anyway."; exit 1; }
 
+# Skip the first-launch question about folder access.
+defaults write io.github.syadnom.macdaddy-defaultapps folderAccess later
 open "dist/MacDaddy Default Apps.app"
 sleep 12
 osascript <<'EOF'

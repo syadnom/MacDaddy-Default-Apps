@@ -77,6 +77,22 @@ fn per_file_overrides_are_found_and_cleared() {
     std::fs::remove_file(file).unwrap();
 }
 
+#[test]
+fn a_locked_folder_is_noticed_and_a_missing_one_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("macdaddy-locked-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let lock = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
+    assert!(system::all_readable(&[
+        folder.clone(),
+        folder.join("missing")
+    ]));
+    lock(0o000);
+    assert!(!system::all_readable(std::slice::from_ref(&folder)));
+    lock(0o700);
+    std::fs::remove_dir(&folder).unwrap();
+}
+
 /// Second half of `scripts/ui-test.sh`.
 #[test]
 #[ignore = "only true after scripts/ui-test.sh"]

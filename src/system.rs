@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use block2::RcBlock;
@@ -13,8 +15,9 @@ use objc2_app_kit::NSWorkspace;
 use objc2_core_foundation::CFString;
 use objc2_core_services::{MDItem, MDQuery, MDQueryOptionFlags};
 use objc2_foundation::{
-    NSArray, NSBundle, NSData, NSDate, NSDictionary, NSError, NSFileManager,
-    NSPropertyListMutabilityOptions, NSPropertyListSerialization, NSString, NSURL, ns_string,
+    NSArray, NSBundle, NSData, NSDate, NSDictionary, NSError, NSFileManager, NSHomeDirectory,
+    NSPropertyListMutabilityOptions, NSPropertyListSerialization, NSString, NSURL, NSUserDefaults,
+    ns_string,
 };
 use objc2_uniform_type_identifiers::UTType;
 
@@ -22,6 +25,57 @@ use crate::catalog::{App, CATALOG, Category, FileType, Usage, catalog_rank, merg
 
 /// Set by Finder's "Always Open With" on a single file.
 const OPEN_WITH: &CStr = c"com.apple.LaunchServices.OpenWith";
+
+/// Whether the person has been asked about folder access, and what they chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    NotAsked,
+    /// They chose "Not Now" in this app, so macOS hasn't asked them yet.
+    Postponed,
+    /// macOS keeps some folders from the app. Only System Settings can change it.
+    Denied,
+    Full,
+}
+
+const ACCESS_KEY: &str = "folderAccess";
+
+/// Remembers the answer to the app's own question about folder access.
+pub fn remember_access(wanted: bool) {
+    let value = NSString::from_str(if wanted { "wanted" } else { "later" });
+    // SAFETY: strings are valid preference values.
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(&value), &NSString::from_str(ACCESS_KEY));
+    }
+}
+
+/// Checks access to the folders macOS protects. Spotlight leaves files in them
+/// out of its results without it. If the person agreed, but macOS hasn't asked
+/// them yet, it asks now and this waits for the answers.
+pub fn access() -> Access {
+    let answer =
+        NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(ACCESS_KEY));
+    match answer.map(|a| a.to_string()).as_deref() {
+        Some("wanted") => {}
+        Some(_) => return Access::Postponed,
+        None => return Access::NotAsked,
+    }
+    let home = PathBuf::from(NSHomeDirectory().to_string());
+    let folders = ["Documents", "Desktop", "Downloads"].map(|f| home.join(f));
+    if all_readable(&folders) {
+        Access::Full
+    } else {
+        Access::Denied
+    }
+}
+
+/// Tries every folder, so that macOS asks about each. Missing ones don't count.
+pub fn all_readable(folders: &[PathBuf]) -> bool {
+    let denied = folders.iter().filter(|folder| {
+        std::fs::read_dir(folder).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
+    });
+    denied.count() == 0
+}
 
 /// Builds the whole list. Takes a couple of seconds, so call it off the main thread.
 pub fn load() -> Vec<FileType> {

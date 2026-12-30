@@ -18,6 +18,7 @@ use crate::catalog::{
     App, Category, FileType, Filter, Line, Sort, lines, matches_in_all, normalize_ext,
 };
 use crate::system::{self, Access, SetError};
+use crate::update::{self, Release};
 
 const APP_NAME: &str = "MacDaddy Default Apps";
 const SORT_ITEM: &str = "sort";
@@ -138,6 +139,9 @@ struct Ivars {
     stale: Cell<bool>,
     /// Counts choices, so results about an outdated one can be dropped.
     choice: Cell<u64>,
+    checking_for_update: Cell<bool>,
+    /// The person asked for the check, so they get an answer either way.
+    update_asked: Cell<bool>,
 }
 
 define_class!(
@@ -158,6 +162,9 @@ define_class!(
         fn did_become_active(&self, _: &NSNotification) {
             // Defaults may have been changed in Finder in the meantime.
             self.reload();
+            if update::should_check() {
+                self.check_for_update();
+            }
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -319,6 +326,7 @@ define_class!(
             }
             let sort = self.ivars().filter.borrow().sort;
             let on = match item.action() {
+                Some(a) if a == sel!(toggleUpdateChecks:) => update::is_automatic(),
                 Some(a) if a == sel!(sortByPopularity:) => sort == Sort::Popular,
                 Some(a) if a == sel!(sortByRecentUse:) => sort == Sort::Recent,
                 _ => false,
@@ -330,6 +338,17 @@ define_class!(
         #[unsafe(method(refresh:))]
         fn refresh(&self, _: Option<&AnyObject>) {
             self.reload();
+        }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _: Option<&AnyObject>) {
+            self.ivars().update_asked.set(true);
+            self.check_for_update();
+        }
+
+        #[unsafe(method(toggleUpdateChecks:))]
+        fn toggle_update_checks(&self, _: Option<&AnyObject>) {
+            update::set_automatic(!update::is_automatic());
         }
 
         #[unsafe(method(allowFolderAccess:))]
@@ -652,6 +671,60 @@ impl Controller {
         } else {
             self.reload();
         }
+    }
+
+    // MARK: Updates
+
+    fn check_for_update(&self) {
+        if !self.ivars().checking_for_update.replace(true) {
+            update::fetch(|latest| on_main(move |c| c.checked_for_update(latest)));
+        }
+    }
+
+    fn checked_for_update(&self, latest: Option<Release>) {
+        self.ivars().checking_for_update.set(false);
+        let asked = self.ivars().update_asked.take();
+        let Some(latest) = latest else {
+            if asked {
+                self.alert(
+                    "Couldn’t check for updates.",
+                    "GitHub didn’t answer. Check your internet connection and try again.",
+                );
+            }
+            return;
+        };
+        update::remember_check();
+        if !update::is_newer(&latest.version, update::CURRENT) {
+            if asked {
+                let detail = format!("{APP_NAME} {} is the latest version.", update::CURRENT);
+                self.alert("You’re up to date.", &detail);
+            }
+        } else if asked || !update::is_skipped(&latest.version) {
+            self.offer_update(latest);
+        }
+    }
+
+    fn offer_update(&self, latest: Release) {
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&ns(&format!("Version {} is available.", latest.version)));
+        alert.setInformativeText(&ns(&format!(
+            "You have version {}. After the download, quit this app, open the disk image and \
+             drag the new version to Applications.",
+            update::CURRENT
+        )));
+        alert.addButtonWithTitle(ns_string!("Download"));
+        alert.addButtonWithTitle(ns_string!("Not Now"));
+        alert.addButtonWithTitle(ns_string!("Skip This Version"));
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            if response == NSAlertFirstButtonReturn {
+                if let Some(url) = NSURL::URLWithString(&ns(&latest.url)) {
+                    NSWorkspace::sharedWorkspace().openURL(&url);
+                }
+            } else if response == NSAlertThirdButtonReturn {
+                update::skip(&latest.version);
+            }
+        });
+        alert.beginSheetModalForWindow_completionHandler(&self.views().window, Some(&handler));
     }
 
     // MARK: Choosing an app
@@ -1225,7 +1298,8 @@ impl Controller {
         set_up(
             &list,
             &[
-                ("type", 300.0, 180.0),
+                // Narrow at first, and grows to fill what the others leave.
+                ("type", 180.0, 180.0),
                 ("used", 150.0, 110.0),
                 ("app", 230.0, 180.0),
             ],
@@ -1501,6 +1575,13 @@ fn main_menu(controller: &Controller, mtm: MainThreadMarker) -> Retained<NSMenu>
         "",
         &[
             Some((&about, sel!(orderFrontStandardAboutPanel:), "", false)),
+            Some(("Check for Updates…", sel!(checkForUpdates:), "", true)),
+            Some((
+                "Check for Updates Automatically",
+                sel!(toggleUpdateChecks:),
+                "",
+                true,
+            )),
             None,
             Some((&hide, sel!(hide:), "h", false)),
             Some(("Hide Others", sel!(hideOtherApplications:), "h", false)),

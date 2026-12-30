@@ -22,7 +22,8 @@ through Finder's Get Info panel one file type at a time.
   macOS didn't keep it.
 - **Feels like part of the Mac.** It uses native controls, follows your accent color
   and dark mode, and works from the keyboard.
-- **Private.** It has no account and no tracking, and it never connects to the internet.
+- **Private.** It has no account and no tracking. It connects to the internet only to
+  ask GitHub about new versions, and you can turn that off.
 
 ## Install
 
@@ -33,8 +34,16 @@ Requires macOS 13 or later, on Apple silicon or Intel.
 3. Open the app. macOS blocks it the first time, because it isn't notarized by Apple.
 4. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 
-You can also [build it yourself](#build-from-source). To update, download the new
-version and replace the old one. macOS may ask for folder access again.
+You can also [build it yourself](#build-from-source).
+
+### Updates
+
+Once a day, when you use it, the app asks GitHub whether there's a newer version. If so,
+it offers to download it. Quit the app, open the download and drag the new version to
+**Applications**. macOS may ask for folder access again.
+
+To check yourself or turn this off, use **Check for Updates…** and **Check for Updates
+Automatically** in the app's menu.
 
 ## Use
 
@@ -94,6 +103,7 @@ The app is written in Rust with AppKit:
 | --- | --- |
 | `src/catalog.rs` | Known file types, sorting, search and grouping |
 | `src/system.rs` | Launch Services, Spotlight and per-file settings |
+| `src/update.rs` | Checking GitHub for new versions |
 | `src/ui.rs` | The window |
 | `examples/make-icon.rs` | Draws the app icon |
 

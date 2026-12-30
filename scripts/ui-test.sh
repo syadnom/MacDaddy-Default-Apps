@@ -11,7 +11,6 @@ cd "$(dirname "$0")/.."
 defaults write io.github.syadnom.macdaddy-defaultapps folderAccess later
 defaults write io.github.syadnom.macdaddy-defaultapps updateChecks off
 open "dist/MacDaddy Default Apps.app"
-sleep 12
 osascript <<'EOF'
 on answerDialog()
 	tell application "System Events"
@@ -38,6 +37,15 @@ on answerDialog()
 end answerDialog
 
 with timeout of 90 seconds
+	-- Build machines can be slow to show the window and fill the list.
+	tell application "System Events"
+		repeat 60 times
+			if exists window 1 of process "MacDaddy Default Apps" then exit repeat
+			delay 1
+		end repeat
+		if not (exists window 1 of process "MacDaddy Default Apps") then error "The window did not open"
+	end tell
+	delay 12
 	tell application "System Events" to tell process "MacDaddy Default Apps"
 		set frontmost to true
 		keystroke "f" using command down

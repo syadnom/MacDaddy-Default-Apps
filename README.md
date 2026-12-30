@@ -107,3 +107,10 @@ cargo test --locked
 
 `scripts/ui-test.sh` changes the default app for `.txt`, so it's meant for GitHub's
 build machines. Pushing a `v*` tag publishes a release.
+
+## License
+
+Copyright © 2026 Daniel Denson. Free software under the
+[GNU General Public License](LICENSE), version 3 or later. You may use, change and
+share it. If you distribute a modified version, you must share its source code under
+the same license.

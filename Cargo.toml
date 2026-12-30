@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "Choose which app opens each file type, across all of macOS"
 repository = "https://github.com/syadnom/MacDaddy-Default-Apps"
+license = "GPL-3.0-or-later"
 publish = false
 
 [lib]
